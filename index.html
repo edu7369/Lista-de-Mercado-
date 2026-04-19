@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lista de Mercado</title>
+
+<link rel="manifest" href="manifest.json">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+body { font-family: Arial; background:#f2f4f8; margin:0; }
+header { background:#4CAF50; color:white; padding:15px; text-align:center; font-weight:bold; }
+
+.container { padding:15px; }
+
+.card {
+  background:white;
+  padding:15px;
+  border-radius:12px;
+  box-shadow:0 4px 10px rgba(0,0,0,0.1);
+  margin-bottom:15px;
+}
+
+input, button {
+  width:100%;
+  padding:10px;
+  margin-top:8px;
+  border-radius:8px;
+}
+
+button { border:none; color:white; font-size:16px; cursor:pointer; }
+
+.add { background:#4CAF50; }
+.save { background:#2196F3; }
+.compare { background:#ff9800; }
+
+.item {
+  display:flex;
+  justify-content:space-between;
+  border-bottom:1px solid #eee;
+  padding:8px;
+}
+
+.delete { background:red; color:white; border:none; padding:5px; }
+
+.total { text-align:center; font-size:18px; font-weight:bold; }
+
+.adminBtn { margin:10px; }
+</style>
+</head>
+
+<body>
+
+<header>🛒 Lista de Mercado</header>
+
+<button class="adminBtn" onclick="abrirAdmin()">⚙️ Admin</button>
+
+<div class="container">
+
+<div class="card">
+<input id="nomeInput" placeholder="Produto">
+<input id="qtdInput" type="number" placeholder="Quantidade">
+<input id="precoInput" type="number" placeholder="Preço">
+
+<button class="add" onclick="addItem()">Adicionar</button>
+<button class="save" onclick="salvar()">Salvar</button>
+<button class="compare" onclick="comparar()">Comparar</button>
+</div>
+
+<div class="card total" id="totalEl">Total: R$ 0.00</div>
+
+<div class="card" id="lista"></div>
+
+<div class="card">
+<canvas id="grafico"></canvas>
+</div>
+
+</div>
+
+<!-- ADMIN -->
+<div id="adminPanel" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:#f2f4f8; z-index:999; overflow:auto;">
+<header style="background:#222; color:white; padding:15px;">
+⚙️ Painel Administrativo
+<button onclick="fecharAdmin()" style="float:right;">X</button>
+</header>
+
+<div style="padding:15px;">
+<h3>📊 Dashboard</h3>
+<div id="dashboard"></div>
+
+<h3>📦 Produtos</h3>
+<div id="produtosAdmin"></div>
+
+<h3>📅 Histórico</h3>
+<div id="historico"></div>
+
+<h3>💾 Backup</h3>
+<button onclick="exportar()">Exportar</button>
+<button onclick="importar()">Importar</button>
+
+<h3>🧹 Sistema</h3>
+<button onclick="limparTudo()">Resetar</button>
+
+<h3>🧪 Debug</h3>
+<pre id="debug"></pre>
+</div>
+</div>
+
+<script>
+let itens = [];
+let chart;
+
+function mesAtual(){ let d=new Date(); return d.getMonth()+"-"+d.getFullYear(); }
+function mesAnterior(){ let d=new Date(); d.setMonth(d.getMonth()-1); return d.getMonth()+"-"+d.getFullYear(); }
+
+// ADICIONAR
+function addItem(){
+  let nome=nomeInput.value;
+  let qtd=parseInt(qtdInput.value);
+  let preco=parseFloat(precoInput.value);
+
+  if(!nome||!qtd||!preco) return alert("Preencha tudo");
+
+  itens.push({nome,qtd,preco,noCarrinho:false});
+  atualizar();
+
+  nomeInput.value=""; qtdInput.value=""; precoInput.value="";
+}
+
+// ATUALIZAR UI
+function atualizar(){
+  lista.innerHTML="";
+  let total=0;
+  let carrinho=0;
+
+  itens.forEach((i,index)=>{
+    total+=i.qtd*i.preco;
+    if(i.noCarrinho) carrinho+=i.qtd*i.preco;
+
+    lista.innerHTML+=`
+    <div class="item">
+      <div>
+        <input type="checkbox" ${i.noCarrinho?"checked":""}
+        onchange="toggleCarrinho(${index})">
+        <b>${i.nome}</b><br>
+        Qtd: ${i.qtd} | R$ ${i.preco}
+      </div>
+
+      <div>
+        <button onclick="editarItem(${index})">✏️</button>
+        <button class="delete" onclick="remover(${index})">X</button>
+      </div>
+    </div>`;
+  });
+
+  totalEl.innerText=`Lista: R$ ${total.toFixed(2)} | 🛒 ${carrinho.toFixed(2)}`;
+}
+
+// CARRINHO
+function toggleCarrinho(i){
+  itens[i].noCarrinho=!itens[i].noCarrinho;
+  atualizar();
+}
+
+// EDITAR
+function editarItem(i){
+  let item=itens[i];
+
+  let nome=prompt("Nome:",item.nome);
+  if(!nome) return;
+
+  let qtd=prompt("Quantidade:",item.qtd);
+  let preco=prompt("Preço:",item.preco);
+
+  itens[i]={...item,nome,qtd:parseInt(qtd),preco:parseFloat(preco)};
+  atualizar();
+}
+
+// REMOVER
+function remover(i){
+  itens.splice(i,1);
+  atualizar();
+}
+
+// SALVAR
+function salvar(){
+  localStorage.setItem(mesAtual(),JSON.stringify(itens));
+  alert("Salvo!");
+  atualizarGrafico();
+}
+
+// 📊 COMPARAÇÃO COM GRÁFICO
+function comparar(){
+  let atual=itens;
+  let anterior=JSON.parse(localStorage.getItem(mesAnterior())||"[]");
+
+  let labels=[];
+  let precosAtual=[];
+  let precosAnterior=[];
+
+  atual.forEach(a=>{
+    let ant=anterior.find(i=>i.nome.toLowerCase()==a.nome.toLowerCase());
+
+    labels.push(a.nome);
+    precosAtual.push(a.preco);
+    precosAnterior.push(ant?ant.preco:0);
+  });
+
+  mostrarGraficoComparacao(labels,precosAnterior,precosAtual);
+}
+
+function mostrarGraficoComparacao(labels,anterior,atual){
+  let modal=document.createElement("div");
+
+  modal.style=`
+  position:fixed;top:0;left:0;width:100%;height:100%;
+  background:#000000aa;display:flex;align-items:center;justify-content:center;
+  z-index:9999;`;
+
+  modal.innerHTML=`
+  <div style="background:white;padding:20px;border-radius:12px;width:95%;">
+    <h3>📊 Comparação de Preços</h3>
+    <canvas id="graficoComparacao"></canvas>
+    <br>
+    <button onclick="this.closest('div').parentElement.remove()">Fechar</button>
+  </div>`;
+
+  document.body.appendChild(modal);
+
+  new Chart(document.getElementById("graficoComparacao"),{
+    type:"bar",
+    data:{
+      labels:labels,
+      datasets:[
+        {label:"Mês anterior",data:anterior,backgroundColor:"rgba(100,149,237,0.7)"},
+        {label:"Mês atual",data:atual,backgroundColor:"rgba(76,175,80,0.7)"}
+      ]
+    }
+  });
+}
+
+// 📈 GRÁFICO MENSAL
+function atualizarGrafico(){
+  let labels=[],dados=[];
+
+  for(let i=0;i<12;i++){
+    let key=i+"-"+new Date().getFullYear();
+    let lista=JSON.parse(localStorage.getItem(key)||"[]");
+
+    let total=0;
+    lista.forEach(x=>total+=x.qtd*x.preco);
+
+    labels.push("M"+(i+1));
+    dados.push(total);
+  }
+
+  if(chart) chart.destroy();
+
+  chart=new Chart(grafico,{
+    type:"bar",
+    data:{labels,datasets:[{label:"Gastos",data:dados}]}
+  });
+}
+
+// ADMIN
+function abrirAdmin(){ adminPanel.style.display="block"; carregarAdmin(); }
+function fecharAdmin(){ adminPanel.style.display="none"; }
+
+function carregarAdmin(){
+  carregarDashboard();
+  carregarProdutos();
+  carregarHistorico();
+  debug.innerText=JSON.stringify(localStorage,null,2);
+}
+
+function carregarDashboard(){
+  let total=0,meses=0;
+
+  for(let i=0;i<localStorage.length;i++){
+    let lista=JSON.parse(localStorage.getItem(localStorage.key(i)));
+    meses++;
+    lista.forEach(x=>total+=x.qtd*x.preco);
+  }
+
+  dashboard.innerHTML=`Total: R$ ${total.toFixed(2)}<br>Meses: ${meses}`;
+}
+
+function carregarProdutos(){
+  let map={};
+  produtosAdmin.innerHTML="";
+
+  for(let i=0;i<localStorage.length;i++){
+    let lista=JSON.parse(localStorage.getItem(localStorage.key(i)));
+
+    lista.forEach(p=>{
+      map[p.nome]=(map[p.nome]||0)+p.qtd;
+    });
+  }
+
+  for(let k in map){
+    produtosAdmin.innerHTML+=`${k}: ${map[k]}<br>`;
+  }
+}
+
+function carregarHistorico(){
+  historico.innerHTML="";
+  for(let i=0;i<localStorage.length;i++){
+    let key=localStorage.key(i);
+    let lista=JSON.parse(localStorage.getItem(key));
+
+    let total=0;
+    lista.forEach(x=>total+=x.qtd*x.preco);
+
+    historico.innerHTML+=`${key}: R$ ${total.toFixed(2)}<br>`;
+  }
+}
+
+function limparTudo(){
+  if(confirm("Apagar tudo?")){
+    localStorage.clear();
+    location.reload();
+  }
+}
+
+function exportar(){
+  navigator.clipboard.writeText(JSON.stringify(localStorage));
+  alert("Copiado!");
+}
+
+function importar(){
+  let data=prompt("Cole backup:");
+  if(!data) return;
+  let obj=JSON.parse(data);
+  for(let k in obj) localStorage.setItem(k,obj[k]);
+  location.reload();
+}
+
+window.onload=()=>{
+  atualizarGrafico();
+  if('serviceWorker' in navigator){
+    navigator.serviceWorker.register('sw.js');
+  }
+};
+</script>
+
+</body>
+</html>
